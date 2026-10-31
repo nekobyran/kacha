@@ -556,6 +556,6 @@ public sealed partial class MainWindow : Window
     {
         var status = HotkeyRegistered ? "截图热键已就绪" : "截图热键不可用";
         var startup = StartupRegistered ? "已设置开机自启" : "开机自启未启用";
-        _trayService.SetToolTip($"ScreenshotCat - {status}，{startup}");
+        _trayService.SetToolTip($"kacha - {status}，{startup}");
     }
 }

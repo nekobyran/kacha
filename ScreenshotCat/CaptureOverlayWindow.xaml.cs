@@ -43,6 +43,7 @@ public sealed partial class CaptureOverlayWindow : Window
     private readonly ScreenshotSaveService _saveService = new();
     private readonly List<Annotation> _annotations = [];
     private readonly List<MarkerNote> _markerNotes = [];
+    private readonly AnnotationInputAssistant _inputAssistant;
     private readonly DispatcherTimer _longPressTimer = new();
     private readonly DispatcherTimer _rightLongPressTimer = new();
     private readonly DispatcherTimer _windowPickerTrackingTimer = new();
@@ -96,6 +97,7 @@ public sealed partial class CaptureOverlayWindow : Window
         _windowPickerMouseProc = WindowPickerMouseProc;
 
         InitializeComponent();
+        _inputAssistant = new AnnotationInputAssistant(NoteBox, VoiceButton, VoiceStatus, SuggestionPanel);
         ConfigureWindow();
         UpdateAnnotationModeUi();
         ScreenPreview.Source = new BitmapImage(new Uri(_capture.PreviewPath));
@@ -538,6 +540,7 @@ public sealed partial class CaptureOverlayWindow : Window
 
     private void HideNotePanel()
     {
+        _inputAssistant.Reset();
         NotePanel.Visibility = Visibility.Collapsed;
         NoteBox.Text = string.Empty;
         _noteAnchorDip = null;

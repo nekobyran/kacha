@@ -7,7 +7,7 @@ namespace ScreenshotCat.Services;
 public sealed class StartupService
 {
     private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
-    private const string RunValueName = "ScreenshotCat";
+    private const string RunValueName = "kacha";
     public const string StartupArgument = "--startup";
 
     public bool EnableForCurrentExecutable()
@@ -28,6 +28,7 @@ public sealed class StartupService
             }
 
             key.SetValue(RunValueName, $"\"{executablePath}\" {StartupArgument}", RegistryValueKind.String);
+            key.DeleteValue("ScreenshotCat", throwOnMissingValue: false);
             return true;
         }
         catch (SecurityException)

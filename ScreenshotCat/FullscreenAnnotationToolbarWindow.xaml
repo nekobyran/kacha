@@ -3,7 +3,7 @@
     x:Class="ScreenshotCat.FullscreenAnnotationToolbarWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    Title="ScreenshotCat 全屏批注栏">
+    Title="kacha 全屏批注栏">
     <Grid x:Name="Root" Background="Transparent" RequestedTheme="Dark">
         <Grid.Resources>
             <Style x:Key="ToolbarIconButtonStyle" TargetType="Button">

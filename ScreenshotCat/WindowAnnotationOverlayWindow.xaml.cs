@@ -30,6 +30,7 @@ public sealed partial class WindowAnnotationOverlayWindow : Window
     private readonly nint _targetHwnd;
     private readonly ScreenCaptureService _captureService = new();
     private readonly AnnotationSessionSaveService _saveService = new();
+    private readonly AnnotationInputAssistant _inputAssistant;
     private readonly DispatcherTimer _followTimer = new();
     private readonly TargetWindowTracker _targetWindowTracker;
     private readonly List<AnnotationSessionComment> _comments = [];
@@ -98,6 +99,7 @@ public sealed partial class WindowAnnotationOverlayWindow : Window
         _targetHwnd = targetHwnd;
 
         InitializeComponent();
+        _inputAssistant = new AnnotationInputAssistant(NoteBox, VoiceButton, VoiceStatus, SuggestionPanel);
         ConfigureWindow();
         _targetWindowTracker = new TargetWindowTracker(targetHwnd, DispatcherQueue, FollowTarget);
         Activated += (_, _) => NativeMethods.DisableDwmBorder(WindowNative.GetWindowHandle(this));
@@ -560,6 +562,7 @@ public sealed partial class WindowAnnotationOverlayWindow : Window
 
     private void CancelDraft()
     {
+        _inputAssistant.Reset();
         _isDragging = false;
         Root.ReleasePointerCaptures();
         _draftSelection = null;

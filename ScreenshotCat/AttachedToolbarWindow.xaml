@@ -3,7 +3,7 @@
     x:Class="ScreenshotCat.AttachedToolbarWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    Title="ScreenshotCat 常驻批注栏">
+    Title="kacha 常驻批注栏">
     <Grid x:Name="Root" Background="Transparent" RequestedTheme="Dark">
         <Grid.Resources>
             <Style x:Key="ToolbarIconButtonStyle" TargetType="Button">

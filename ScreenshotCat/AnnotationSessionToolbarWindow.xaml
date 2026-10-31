@@ -3,7 +3,7 @@
     x:Class="ScreenshotCat.AnnotationSessionToolbarWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    Title="ScreenshotCat 批注会话栏">
+    Title="kacha 批注会话栏">
     <Grid x:Name="Root" Background="Transparent" RequestedTheme="Dark">
         <Grid.Resources>
             <Style x:Key="SessionIconButtonStyle" TargetType="Button">

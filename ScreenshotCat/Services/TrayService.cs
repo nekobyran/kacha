@@ -90,7 +90,7 @@ public sealed class TrayService : IDisposable
     {
         if (_visible)
         {
-            var modifyData = CreateNotifyIconData(includeMessage: true, tip: "ScreenshotCat");
+            var modifyData = CreateNotifyIconData(includeMessage: true, tip: "kacha");
             if (NativeMethods.Shell_NotifyIcon(NativeMethods.NimModify, ref modifyData))
             {
                 return true;
@@ -99,7 +99,7 @@ public sealed class TrayService : IDisposable
             _visible = false;
         }
 
-        var data = CreateNotifyIconData(includeMessage: true, tip: "ScreenshotCat");
+        var data = CreateNotifyIconData(includeMessage: true, tip: "kacha");
         if (NativeMethods.Shell_NotifyIcon(NativeMethods.NimAdd, ref data))
         {
             _visible = true;
@@ -148,7 +148,7 @@ public sealed class TrayService : IDisposable
             uFlags = NativeMethods.NifIcon | NativeMethods.NifTip | (includeMessage ? NativeMethods.NifMessage : 0),
             uCallbackMessage = WmTrayIcon,
             hIcon = _iconHandle,
-            szTip = tip ?? "ScreenshotCat"
+            szTip = tip ?? "kacha"
         };
     }
 

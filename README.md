@@ -1,12 +1,12 @@
-# ScreenshotCat
+# kacha
 
-一只轻量、原生的 Windows 截图与批注工具。ScreenshotCat 基于 WinUI 3 与 .NET 构建，所有截图和批注都在本机处理。
+一只轻量、原生的 Windows 截图与批注工具。kacha 基于 WinUI 3 与 .NET 构建，所有截图和批注都在本机处理。
 
 ## 功能
 
 - 使用 `Scroll Lock` 或 `Ctrl + Alt + N` 随时开始截图
 - 自动识别窗口、控件与自由框选区域
-- 支持箭头、标记、编号批注和文字说明
+- 支持箭头、标记、编号批注和文字说明，批注输入支持语音听写和常用词匹配
 - 支持多显示器与不同 DPI 缩放
 - 保存后自动复制到剪贴板，便于直接粘贴分享
 - 托盘常驻、安装后默认开机自启，并可对目标窗口持续批注
@@ -29,21 +29,23 @@
 
 ```powershell
 pwsh -File .\command\Build-ScreenshotCat.ps1 -Action Validate
-pwsh -File .\command\Build-ScreenshotCat.ps1 -Action PackageRelease -Version 1.0.9
+pwsh -File .\command\Build-ScreenshotCat.ps1 -Action PackageRelease -Version 1.0.10
 ```
 
 本项目只执行 Release 验证和构建，不生成 Debug 版本。`PackageRelease` 会执行 Release 验证、partial IL 裁剪、剥离调试/诊断文件及非运行必需组件，并同时输出 ZIP 与 Setup。SDK 缓存、临时文件和 NuGet 包位于 `D:\vibecoding\sdk`，发布包输出到工作区 `release/ScreenshotCat_Windows/release/`。
 
 ## 隐私
 
-ScreenshotCat 不上传截图、批注或剪贴板内容，也不包含遥测服务。截图文件仅保存在本机。安装后默认通过当前用户的 Windows `Run` 注册项开机启动，可通过退出程序并在系统“启动应用”设置中关闭。
+kacha 不上传截图、批注或剪贴板内容，也不包含遥测服务。语音输入使用 Windows 听写服务，音频处理受 Windows 语音隐私设置约束。截图文件仅保存在本机。安装后默认通过当前用户的 Windows `Run` 注册项开机启动，可通过退出程序并在系统“启动应用”设置中关闭。
+
+语音听写实现参考 [Microsoft Windows Universal Samples](https://github.com/microsoft/Windows-universal-samples/tree/main/Samples/SpeechRecognitionAndSynthesis)。
 
 ## 赞助
 
-如果 ScreenshotCat 对你有帮助，可以自愿扫码赞助。赞助与软件功能、更新和支持无绑定。
+如果 kacha 对你有帮助，可以自愿扫码赞助。赞助与软件功能、更新和支持无绑定。
 
 <p align="center">
-  <img src="./assets/sponsor.jpg" alt="ScreenshotCat 赞助码" width="320">
+  <img src="./assets/sponsor.jpg" alt="kacha 赞助码" width="320">
 </p>
 
 ## 参与贡献

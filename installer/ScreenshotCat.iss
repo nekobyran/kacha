@@ -16,16 +16,16 @@
 
 [Setup]
 AppId={{E6B25591-1727-4AC6-BA8D-94C8B6A40D32}
-AppName=ScreenshotCat
+AppName=kacha
 AppVersion={#AppVersion}
-AppVerName=ScreenshotCat {#AppVersion}
+AppVerName=kacha {#AppVersion}
 AppPublisher=nekobyran
 AppPublisherURL=https://kacha.nkbr.cc/
 AppSupportURL=https://github.com/nekobyran/kacha/issues
 AppUpdatesURL=https://kacha.nkbr.cc/
 VersionInfoVersion={#AppVersion}
 DefaultDirName={localappdata}\Programs\ScreenshotCat
-DefaultGroupName=ScreenshotCat
+DefaultGroupName=kacha
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
@@ -50,18 +50,18 @@ Name: "chinesesimplified"; MessagesFile: "Languages\ChineseSimplified.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "ScreenshotCat"; ValueData: """{app}\ScreenshotCat.exe"" --startup"; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "kacha"; ValueData: """{app}\ScreenshotCat.exe"" --startup"; Flags: uninsdeletevalue
 
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#RuntimeInstaller}"; DestDir: "{tmp}\ScreenshotCatRuntime"; DestName: "WindowsAppRuntimeInstall-x64.exe"; Flags: deleteafterinstall
 
 [Icons]
-Name: "{group}\ScreenshotCat"; Filename: "{app}\ScreenshotCat.exe"
-Name: "{autodesktop}\ScreenshotCat"; Filename: "{app}\ScreenshotCat.exe"; Tasks: desktopicon
+Name: "{group}\kacha"; Filename: "{app}\ScreenshotCat.exe"
+Name: "{autodesktop}\kacha"; Filename: "{app}\ScreenshotCat.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\ScreenshotCat.exe"; Description: "{cm:LaunchProgram,ScreenshotCat}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\ScreenshotCat.exe"; Description: "{cm:LaunchProgram,kacha}"; Flags: nowait postinstall skipifsilent
 
 [Code]
 procedure InstallWindowsAppRuntime();
