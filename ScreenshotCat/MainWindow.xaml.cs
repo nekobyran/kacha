@@ -1,6 +1,7 @@
 using System.Drawing;
 using System.IO;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
 using ScreenshotCat.Models;
 using ScreenshotCat.Interop;
 using ScreenshotCat.Services;
@@ -21,6 +22,7 @@ public sealed partial class MainWindow : Window
     private readonly DispatcherTimer _persistentWindowRestoreTimer = new();
     private HotkeySettings _hotkeySettings = HotkeySettings.Default;
     private readonly TrayService _trayService;
+    private readonly ComponentInspector _inspector;
     private HotkeyService? _hotkeyService;
     private CaptureOverlayWindow? _overlayWindow;
     private readonly Dictionary<nint, AttachedToolbarWindow> _attachedToolbarWindows = [];
@@ -29,8 +31,14 @@ public sealed partial class MainWindow : Window
     private nint _activeAnnotationTargetHwnd;
     private Guid _activeAnnotationSessionId;
     private bool _isExiting;
+    private bool _confirmingExit;
+    private int _capturePending;
+    private int _restorePending;
+    private readonly HashSet<WindowAnnotationOverlayWindow> _savingAnnotationWindows = [];
 
     public bool HotkeyRegistered { get; private set; }
+    public bool AnnotationEntryRegistered => _hotkeyService?.AnnotationEntryRegistered == true;
+    public event EventHandler? HotkeyStatusChanged;
     public HotkeySettings HotkeySettings => _hotkeySettings;
     public bool AutoGraphicRecognition { get; set; }
     public bool StartupRegistered { get; private set; }
@@ -47,16 +55,19 @@ public sealed partial class MainWindow : Window
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
         AppWindow.SetIcon("Assets/AppIcon.ico");
-        AppWindow.Resize(new SizeInt32(460, 300));
+        AppWindow.Resize(new SizeInt32(620, 480));
 
         RootFrame.Navigate(typeof(MainPage));
-        StartupRegistered = _startupService.EnableForCurrentExecutable();
+        StartupRegistered = _startupService.IsEnabled();
         var iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico");
         _trayService = new TrayService(iconPath);
         _trayService.ShowRequested += (_, _) => DispatcherQueue.TryEnqueue(ShowFromBackground);
         _trayService.CaptureRequested += (_, _) => DispatcherQueue.TryEnqueue(StartCapture);
         _trayService.ExitRequested += (_, _) => DispatcherQueue.TryEnqueue(ExitApplication);
         _hotkeySettings = _hotkeySettingsService.Load();
+        _inspector = new ComponentInspector(this);
+        ToolTipService.SetToolTip(InspectButton, _inspector.Registered
+            ? "组件检查  Ctrl + Alt + I" : "组件检查快捷键被占用，可点击打开");
         RegisterHotkey();
         Closed += MainWindow_Closed;
         UpdateTrayToolTip();
@@ -67,41 +78,111 @@ public sealed partial class MainWindow : Window
 
         RootFrame.Loaded += (_, _) =>
         {
-            HideToBackground();
+            if (Environment.GetCommandLineArgs().Contains(StartupService.StartupArgument))
+                HideToBackground();
             RestorePersistentToolbars();
         };
 
     }
 
+    private void InspectButton_Click(object sender, RoutedEventArgs args) => _inspector.Start();
+
     public void StartCapture()
     {
+        if (AnnotationDialogs.Showing || _confirmingExit) return;
+        if (_annotationOverlayWindow is not null)
+        {
+            _annotationOverlayWindow.RequestExitAnnotationMode();
+            return;
+        }
         if (_overlayWindow is not null)
         {
             _overlayWindow.Activate();
             return;
         }
 
-        var cursorPoint = _captureService.GetCursorPosition();
-        var cursorSystemPoint = new Point(cursorPoint.X, cursorPoint.Y);
-        var capture = _captureService.CaptureMonitorAtCursor();
-        var initialSelection = _selectionDetectionService.DetectWindowAtPoint(
+        if (Interlocked.Exchange(ref _capturePending, 1) != 0)
+        {
+            return;
+        }
+
+        _ = CaptureInBackgroundAsync();
+    }
+
+    private async Task CaptureInBackgroundAsync()
+    {
+        CaptureResult capture;
+        Point cursorSystemPoint;
+        Rectangle? initialSelection;
+        try
+        {
+            (capture, cursorSystemPoint, initialSelection) = await Task.Run(() =>
+            {
+                var cursorPoint = _captureService.GetCursorPosition();
+                var point = new Point(cursorPoint.X, cursorPoint.Y);
+                var result = _captureService.CaptureMonitorAtCursor();
+                var selection = _selectionDetectionService.DetectWindowAtPoint(
+                        point,
+                        result.MonitorBounds,
+                        Environment.ProcessId)
+                    ?? _selectionDetectionService.DetectForegroundWindow(result.MonitorBounds, Environment.ProcessId);
+                return (result, point, selection);
+            });
+        }
+        catch (Exception error)
+        {
+            Interlocked.Exchange(ref _capturePending, 0);
+            ShowFromBackground();
+            CaptureError.Message = error.Message;
+            CaptureError.IsOpen = true;
+            return;
+        }
+
+        try
+        {
+            if (_isExiting)
+            {
+                capture.Dispose();
+                return;
+            }
+
+            if (_overlayWindow is not null)
+            {
+                capture.Dispose();
+                _overlayWindow.Activate();
+                return;
+            }
+
+            var overlay = new CaptureOverlayWindow(
+                capture,
+                AutoGraphicRecognition,
+                OnScreenshotSavedAsync,
                 cursorSystemPoint,
-                capture.MonitorBounds,
-                Environment.ProcessId)
-            ?? _selectionDetectionService.DetectForegroundWindow(capture.MonitorBounds, Environment.ProcessId);
-        _overlayWindow = new CaptureOverlayWindow(
-            capture,
-            AutoGraphicRecognition,
-            OnScreenshotSavedAsync,
-            cursorSystemPoint,
-            initialSelection,
-            hwnd => ShowAttachedToolbar(hwnd));
-        _overlayWindow.Closed += (_, _) => _overlayWindow = null;
-        _overlayWindow.Activate();
+                initialSelection,
+                hwnd => ShowAttachedToolbar(hwnd));
+            overlay.Closed += (_, _) => _overlayWindow = null;
+            _overlayWindow = overlay;
+            overlay.Activate();
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _capturePending, 0);
+        }
     }
 
     public void StartDirectAnnotationForWindow(nint targetHwnd, bool showToolbar = true)
     {
+        if (AnnotationDialogs.Showing || _confirmingExit) return;
+        if (_annotationOverlayWindow is not null)
+        {
+            _annotationOverlayWindow.RequestExitAnnotationMode();
+            return;
+        }
+        if (_overlayWindow?.HasChanges == true)
+        {
+            _overlayWindow.RequestClose();
+            return;
+        }
         if (targetHwnd == 0 || !NativeMethods.GetWindowRect(targetHwnd, out _))
         {
             return;
@@ -137,7 +218,6 @@ public sealed partial class MainWindow : Window
             WindowNative.GetWindowHandle(annotationWindow),
             () =>
             {
-                _persistentWindowService.Forget(targetHwnd);
                 annotationWindow.RequestExitAnnotationMode(returnToPersistentToolbar: false);
             },
             annotationWindow.ClearAnnotations,
@@ -170,6 +250,8 @@ public sealed partial class MainWindow : Window
             }
 
             var ownsActiveSession = _activeAnnotationSessionId == sessionId;
+            if (ownsActiveSession && !returnToPersistentToolbar && !annotationWindow.ReturnToPersistentToolbarOnExit)
+                _persistentWindowService.Forget(targetHwnd);
             if (ownsActiveSession)
             {
                 _activeAnnotationSessionId = Guid.Empty;
@@ -205,10 +287,17 @@ public sealed partial class MainWindow : Window
         WindowAnnotationOverlayWindow annotationWindow,
         AnnotationSessionToolbarWindow sessionToolbar)
     {
-        sessionToolbar.SetSavingState(true);
+        if (!_savingAnnotationWindows.Add(annotationWindow))
+        {
+            return;
+        }
+
         try
         {
-            var result = annotationWindow.SaveAnnotations();
+            annotationWindow.CommitDraft();
+            sessionToolbar.SetSavingState(true);
+            annotationWindow.SetSaving(true);
+            var result = await annotationWindow.SaveAnnotationsAsync();
             if (result is null)
             {
                 sessionToolbar.SetSavingState(false, "请先添加批注");
@@ -223,9 +312,16 @@ public sealed partial class MainWindow : Window
             ScreenshotSaved?.Invoke(this, LastSave);
             annotationWindow.Close();
         }
-        catch
+        catch (Exception error)
         {
             sessionToolbar.SetSavingState(false, "保存失败，请重试");
+            await AnnotationDialogs.ShowAsync(annotationWindow.DialogRoot(this), "批注尚未保存",
+                error.Message, "知道了", "继续编辑");
+        }
+        finally
+        {
+            _savingAnnotationWindows.Remove(annotationWindow);
+            annotationWindow.SetSaving(false);
         }
     }
 
@@ -233,13 +329,27 @@ public sealed partial class MainWindow : Window
         WindowAnnotationOverlayWindow annotationWindow,
         AnnotationSessionToolbarWindow sessionToolbar)
     {
-        if (annotationWindow.CommentCount == 0)
+        if (_confirmingExit || AnnotationDialogs.Showing || _savingAnnotationWindows.Contains(annotationWindow)) return;
+        _confirmingExit = true;
+        try
         {
+            if (annotationWindow.HasDraft || annotationWindow.CommentCount > 0)
+            {
+                var choice = await AnnotationDialogs.ConfirmExitAsync(annotationWindow.DialogRoot(this));
+                if (choice == ContentDialogResult.None)
+                {
+                    annotationWindow.ResumeEditing();
+                    return;
+                }
+                if (choice == ContentDialogResult.Primary)
+                {
+                    await SaveAnnotationSessionAsync(annotationWindow, sessionToolbar);
+                    return;
+                }
+            }
             annotationWindow.Close();
-            return;
         }
-
-        await SaveAnnotationSessionAsync(annotationWindow, sessionToolbar);
+        finally { _confirmingExit = false; }
     }
 
     public async Task<bool> CopyLastAsync()
@@ -266,10 +376,20 @@ public sealed partial class MainWindow : Window
         NativeMethods.SetForegroundWindow(hwnd);
     }
 
-    public void ExitApplication()
+    public async void ExitApplication()
     {
+        if (_confirmingExit || _isExiting || AnnotationDialogs.Showing || _savingAnnotationWindows.Count != 0) return;
+        if (_annotationOverlayWindow is { } current && _annotationSessionToolbarWindow is { } activeToolbar)
+        {
+            await ExitAnnotationSessionAsync(current, activeToolbar);
+            if (_annotationOverlayWindow is not null) return;
+        }
+        if (_overlayWindow is { } capture && !await capture.TryCloseAsync()) return;
         _isExiting = true;
         _persistentWindowRestoreTimer.Stop();
+        _inspector.Dispose();
+        _overlayWindow?.Close();
+        _overlayWindow = null;
         foreach (var toolbar in _attachedToolbarWindows.Values.ToArray())
         {
             toolbar.Close();
@@ -311,10 +431,9 @@ public sealed partial class MainWindow : Window
         if (remember)
         {
             _persistentWindowService.Remember(targetHwnd);
+            NativeMethods.BringWindowToTop(targetHwnd);
+            NativeMethods.SetForegroundWindow(targetHwnd);
         }
-
-        NativeMethods.BringWindowToTop(targetHwnd);
-        NativeMethods.SetForegroundWindow(targetHwnd);
 
         var toolbar = new AttachedToolbarWindow(targetHwnd, hwnd => DispatcherQueue.TryEnqueue(() => StartDirectAnnotationForWindow(hwnd)));
         _attachedToolbarWindows[targetHwnd] = toolbar;
@@ -330,16 +449,43 @@ public sealed partial class MainWindow : Window
         toolbar.StartFollowing();
     }
 
-    private void RestorePersistentToolbars()
+    private async void RestorePersistentToolbars()
     {
-        foreach (var hwnd in _persistentWindowService.ResolveAvailableWindows())
+        if (_isExiting || !_persistentWindowService.HasTargets)
         {
-            if (hwnd == _activeAnnotationTargetHwnd)
+            return;
+        }
+
+        if (Interlocked.Exchange(ref _restorePending, 1) != 0)
+        {
+            return;
+        }
+
+        try
+        {
+            var resolved = await Task.Run(_persistentWindowService.ResolveAvailableWindows);
+            if (_isExiting)
             {
-                continue;
+                return;
             }
 
-            ShowAttachedToolbar(hwnd, remember: false);
+            foreach (var hwnd in resolved)
+            {
+                if (hwnd == _activeAnnotationTargetHwnd)
+                {
+                    continue;
+                }
+
+                ShowAttachedToolbar(hwnd, remember: false);
+            }
+        }
+        catch
+        {
+            // The restore timer retries on its next tick.
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _restorePending, 0);
         }
     }
 
@@ -377,16 +523,35 @@ public sealed partial class MainWindow : Window
     {
         _hotkeyService?.Dispose();
         _hotkeySettings = settings;
-        _hotkeyService = new HotkeyService(this, settings);
-        HotkeyRegistered = _hotkeyService.Register();
-        _hotkeyService.CaptureRequested += (_, _) => DispatcherQueue.TryEnqueue(StartCapture);
-        _hotkeyService.AnnotationHotkeyRequested += (_, gesture) =>
+        var service = new HotkeyService(this, settings);
+        _hotkeyService = service;
+        service.RegistrationChanged += (_, _) => DispatcherQueue.TryEnqueue(() =>
+        {
+            if (!ReferenceEquals(_hotkeyService, service) || _isExiting)
+            {
+                return;
+            }
+
+            HotkeyRegistered = service.IsAvailable;
+            UpdateTrayToolTip();
+            HotkeyStatusChanged?.Invoke(this, EventArgs.Empty);
+        });
+        service.CaptureRequested += (_, _) => DispatcherQueue.TryEnqueue(StartCapture);
+        service.AnnotationHotkeyRequested += (_, gesture) =>
             DispatcherQueue.TryEnqueue(() => HandleAnnotationHotkey(gesture));
+        service.AnnotationModeActive = _annotationOverlayWindow is not null;
+        HotkeyRegistered = service.Register();
         return HotkeyRegistered;
     }
 
     private void HandleAnnotationHotkey(AnnotationHotkeyGestureResult gesture)
     {
+        if (AnnotationDialogs.Showing || _confirmingExit) return;
+        if (_annotationOverlayWindow is not null && _savingAnnotationWindows.Contains(_annotationOverlayWindow))
+        {
+            return;
+        }
+
         switch (gesture.Action)
         {
             case AnnotationHotkeyAction.TogglePause:
@@ -473,7 +638,6 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        _persistentWindowService.Forget(targetHwnd);
         _annotationOverlayWindow?.RequestExitAnnotationMode(returnToPersistentToolbar: false);
     }
 
@@ -543,6 +707,8 @@ public sealed partial class MainWindow : Window
 
         _hotkeyService?.Dispose();
         _persistentWindowRestoreTimer.Stop();
+        _overlayWindow?.Close();
+        _overlayWindow = null;
         foreach (var toolbar in _attachedToolbarWindows.Values.ToArray())
         {
             toolbar.Close();

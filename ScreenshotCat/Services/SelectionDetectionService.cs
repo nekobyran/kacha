@@ -66,6 +66,61 @@ public sealed class SelectionDetectionService
         return result;
     }
 
+    /// <summary>
+    /// O(1) lookup for the interactive highlight path. The capture overlay is
+    /// click-through while picking, so WindowFromPoint already reports the real
+    /// window under the cursor without enumerating every top-level window.
+    /// </summary>
+    public DetectedWindow? DetectTopLevelWindowHandleAtPointFast(
+        Point screenPoint,
+        Rectangle monitorBounds,
+        int? excludedProcessId = null)
+    {
+        var point = new NativeMethods.POINT { X = screenPoint.X, Y = screenPoint.Y };
+        var hwnd = NativeMethods.WindowFromPoint(point);
+        if (hwnd == 0)
+        {
+            return null;
+        }
+
+        var root = NativeMethods.GetAncestor(hwnd, NativeMethods.GaRoot);
+        if (root == 0)
+        {
+            root = hwnd;
+        }
+
+        if (!NativeMethods.IsWindowVisible(root))
+        {
+            return null;
+        }
+
+        NativeMethods.GetWindowThreadProcessId(root, out var processId);
+        if (ProcessIdentityService.IsCurrentApplicationProcess(processId)
+            || (excludedProcessId.HasValue && processId == excludedProcessId.Value))
+        {
+            return null;
+        }
+
+        if (!NativeMethods.GetWindowRect(root, out var rect))
+        {
+            return null;
+        }
+
+        var candidate = Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom);
+        if (!candidate.Contains(screenPoint))
+        {
+            return null;
+        }
+
+        var clamped = Rectangle.Intersect(candidate, monitorBounds);
+        if (!IsUseful(candidate, monitorBounds) || !clamped.Contains(screenPoint))
+        {
+            return null;
+        }
+
+        return new DetectedWindow(root, clamped);
+    }
+
     public Rectangle? GetTopLevelWindowBounds(nint hwnd, Rectangle monitorBounds, int? excludedProcessId = null)
     {
         return TryDetectWindow(hwnd, monitorBounds, excludedProcessId);
@@ -88,25 +143,8 @@ public sealed class SelectionDetectionService
         return TryDetectWindow(screenPoint, monitorBounds);
     }
 
-    public Rectangle? DetectGraphicCard(CaptureResult capture, Point screenPoint)
-    {
-        var localX = Math.Clamp(screenPoint.X - capture.MonitorBounds.Left, 0, capture.Bitmap.Width - 1);
-        var localY = Math.Clamp(screenPoint.Y - capture.MonitorBounds.Top, 0, capture.Bitmap.Height - 1);
-        var baseColor = capture.Bitmap.GetPixel(localX, localY);
-        var left = Scan(capture.Bitmap, localX, localY, -1, 0, baseColor);
-        var right = Scan(capture.Bitmap, localX, localY, 1, 0, baseColor);
-        var top = Scan(capture.Bitmap, localX, localY, 0, -1, baseColor);
-        var bottom = Scan(capture.Bitmap, localX, localY, 0, 1, baseColor);
-
-        var width = right - left;
-        var height = bottom - top;
-        if (width < 80 || height < 60 || width > capture.Bitmap.Width * 0.95 || height > capture.Bitmap.Height * 0.95)
-        {
-            return null;
-        }
-
-        return new Rectangle(capture.MonitorBounds.Left + left, capture.MonitorBounds.Top + top, width, height);
-    }
+    public Rectangle? DetectGraphicCard(CaptureResult capture, Point screenPoint) =>
+        RustCore.DetectCard(capture, screenPoint);
 
     private static Rectangle? TryDetectControl(Point screenPoint, Rectangle monitorBounds)
     {
@@ -196,29 +234,4 @@ public sealed class SelectionDetectionService
             && rect.Height <= monitorBounds.Height * 1.25;
     }
 
-    private static int Scan(Bitmap bitmap, int x, int y, int dx, int dy, Color baseColor)
-    {
-        var currentX = x;
-        var currentY = y;
-        var steps = 0;
-        while (currentX > 1 && currentY > 1 && currentX < bitmap.Width - 2 && currentY < bitmap.Height - 2 && steps < 1600)
-        {
-            var color = bitmap.GetPixel(currentX, currentY);
-            if (ColorDistance(color, baseColor) > 58)
-            {
-                break;
-            }
-
-            currentX += dx;
-            currentY += dy;
-            steps++;
-        }
-
-        return dx != 0 ? currentX : currentY;
-    }
-
-    private static int ColorDistance(Color a, Color b)
-    {
-        return Math.Abs(a.R - b.R) + Math.Abs(a.G - b.G) + Math.Abs(a.B - b.B);
-    }
 }

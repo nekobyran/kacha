@@ -1,0 +1,278 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<Window
+    x:Class="ScreenshotCat.ComponentInspectorWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="kacha 组件检查">
+    <Grid x:Name="Root" Background="Transparent" RequestedTheme="Dark">
+        <Grid.KeyboardAccelerators>
+            <KeyboardAccelerator Key="Escape" Invoked="Root_EscapeInvoked" />
+        </Grid.KeyboardAccelerators>
+        <Grid.Resources>
+            <Style x:Key="InspectorButtonStyle" TargetType="Button">
+                <Setter Property="MinHeight" Value="34" />
+                <Setter Property="Padding" Value="12,7" />
+                <Setter Property="CornerRadius" Value="8" />
+                <Setter Property="FontSize" Value="12" />
+                <Setter Property="Background" Value="#1FFFFFFF" />
+                <Setter Property="BorderBrush" Value="#2EFFFFFF" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="Foreground" Value="#ECF4FF" />
+            </Style>
+            <Style
+                x:Key="InspectorAccentButtonStyle"
+                TargetType="Button"
+                BasedOn="{StaticResource InspectorButtonStyle}">
+                <Setter Property="Background" Value="#76AAFA" />
+                <Setter Property="BorderBrush" Value="#76AAFA" />
+                <Setter Property="Foreground" Value="#10243F" />
+                <Setter Property="FontWeight" Value="SemiBold" />
+            </Style>
+            <Style x:Key="InspectorIconButtonStyle" TargetType="Button">
+                <Setter Property="Width" Value="30" />
+                <Setter Property="Height" Value="30" />
+                <Setter Property="Padding" Value="0" />
+                <Setter Property="CornerRadius" Value="7" />
+                <Setter Property="FontSize" Value="13" />
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="BorderBrush" Value="Transparent" />
+                <Setter Property="Foreground" Value="#B7C9D6" />
+            </Style>
+        </Grid.Resources>
+
+        <Border
+            Background="#CC17202E"
+            BorderBrush="#38FFFFFF"
+            BorderThickness="1"
+            CornerRadius="14">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+
+                <Grid Padding="14,12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <Grid
+                        x:Name="DragRegion"
+                        Grid.ColumnSpan="2"
+                        Background="#01000000"
+                        PointerMoved="DragRegion_PointerMoved"
+                        PointerPressed="DragRegion_PointerPressed"
+                        PointerReleased="DragRegion_PointerReleased">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+
+                        <Border
+                            Width="30"
+                            Height="30"
+                            Background="#2676AAFA"
+                            BorderBrush="#5976AAFA"
+                            BorderThickness="1"
+                            CornerRadius="9">
+                            <FontIcon
+                                FontSize="15"
+                                Foreground="#9CC2FF"
+                                Glyph="&#xE8BD;" />
+                        </Border>
+
+                        <StackPanel
+                            Grid.Column="1"
+                            Margin="10,0,8,0"
+                            VerticalAlignment="Center"
+                            Spacing="1">
+                            <TextBlock
+                                FontSize="15"
+                                FontWeight="SemiBold"
+                                Foreground="#EEF4FF"
+                                Text="组件检查" />
+                            <TextBlock
+                                FontSize="11"
+                                Foreground="#8FA3BD"
+                                Text="系统无障碍属性 · 拖拽标题移动" />
+                        </StackPanel>
+                    </Grid>
+
+                    <Button
+                        Grid.Column="2"
+                        Click="CloseButton_Click"
+                        Content="✕"
+                        Style="{StaticResource InspectorIconButtonStyle}"
+                        ToolTipService.ToolTip="关闭组件检查" />
+                </Grid>
+
+                <ScrollViewer
+                    Grid.Row="1"
+                    HorizontalScrollBarVisibility="Disabled"
+                    VerticalScrollBarVisibility="Auto">
+                    <StackPanel Padding="16,4,16,16" Spacing="14">
+                        <Border
+                            Padding="12,10"
+                            Background="#1FFFFFFF"
+                            BorderBrush="#2BFFFFFF"
+                            BorderThickness="1"
+                            CornerRadius="10">
+                            <Grid ColumnSpacing="10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+
+                                <StackPanel Spacing="2">
+                                    <TextBlock
+                                        x:Name="TargetTitleText"
+                                        FontSize="13"
+                                        FontWeight="SemiBold"
+                                        Foreground="#EEF4FF"
+                                        Text="未选择目标窗口"
+                                        TextTrimming="CharacterEllipsis" />
+                                    <TextBlock
+                                        x:Name="TargetMetaText"
+                                        FontSize="11"
+                                        Foreground="#8FA3BD"
+                                        Text="等待读取组件树" />
+                                </StackPanel>
+
+                                <Border
+                                    x:Name="TruncatedBadge"
+                                    Grid.Column="1"
+                                    Padding="7,3"
+                                    VerticalAlignment="Center"
+                                    Background="#22FFB86B"
+                                    BorderBrush="#40FFB86B"
+                                    BorderThickness="1"
+                                    CornerRadius="6"
+                                    Visibility="Collapsed">
+                                    <TextBlock
+                                        FontSize="10"
+                                        Foreground="#FFCF9B"
+                                        Text="组件树已截断" />
+                                </Border>
+                            </Grid>
+                        </Border>
+
+                        <StackPanel Spacing="3">
+                            <TextBlock
+                                x:Name="StatusText"
+                                FontSize="12"
+                                Foreground="#B7C9D6"
+                                Text="正在准备组件检查…"
+                                TextWrapping="Wrap" />
+                            <TextBlock
+                                x:Name="HoverText"
+                                FontSize="11"
+                                Foreground="#76AAFA"
+                                TextWrapping="Wrap"
+                                Visibility="Collapsed" />
+                        </StackPanel>
+
+                        <StackPanel Spacing="8">
+                            <TextBlock
+                                FontSize="11"
+                                FontWeight="SemiBold"
+                                Foreground="#8FA3BD"
+                                Text="控件属性" />
+                            <StackPanel x:Name="DetailsPanel" Spacing="7" />
+                        </StackPanel>
+
+                        <Border
+                            Padding="12"
+                            Background="#14FFFFFF"
+                            BorderBrush="#24FFFFFF"
+                            BorderThickness="1"
+                            CornerRadius="10">
+                            <StackPanel Spacing="8">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel
+                                        VerticalAlignment="Center"
+                                        Orientation="Horizontal"
+                                        Spacing="8">
+                                        <TextBlock
+                                            FontSize="11"
+                                            FontWeight="SemiBold"
+                                            Foreground="#8FA3BD"
+                                            Text="批注" />
+                                        <TextBlock
+                                            x:Name="AnnotationCountText"
+                                            FontSize="11"
+                                            Foreground="#6F8199"
+                                            Text="0 条" />
+                                    </StackPanel>
+                                    <Button
+                                        x:Name="AddAnnotationButton"
+                                        Grid.Column="1"
+                                        Click="AddAnnotationButton_Click"
+                                        Content="添加批注"
+                                        IsEnabled="False"
+                                        Style="{StaticResource InspectorAccentButtonStyle}" />
+                                </Grid>
+
+                                <TextBox
+                                    x:Name="NoteBox"
+                                    MinHeight="62"
+                                    MaxHeight="96"
+                                    AcceptsReturn="True"
+                                    Background="#9902070F"
+                                    BorderBrush="#2EFFFFFF"
+                                    Foreground="#EEF4FF"
+                                    IsEnabled="False"
+                                    KeyDown="NoteBox_KeyDown"
+                                    PlaceholderText="写下对这个控件的说明…"
+                                    ScrollViewer.VerticalScrollBarVisibility="Auto"
+                                    TextWrapping="Wrap" />
+
+                                <StackPanel x:Name="AnnotationList" Spacing="6" />
+                            </StackPanel>
+                        </Border>
+
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+
+                            <Button
+                                x:Name="RefreshButton"
+                                Click="RefreshButton_Click"
+                                Content="重新读取"
+                                IsEnabled="False"
+                                Style="{StaticResource InspectorButtonStyle}" />
+                            <Button
+                                x:Name="PickButton"
+                                Grid.Column="1"
+                                Click="PickButton_Click"
+                                Content="拾取控件"
+                                IsEnabled="False"
+                                Style="{StaticResource InspectorButtonStyle}" />
+                            <Button
+                                x:Name="CopyButton"
+                                Grid.Column="2"
+                                Click="CopyButton_Click"
+                                Content="复制"
+                                IsEnabled="False"
+                                Style="{StaticResource InspectorAccentButtonStyle}" />
+                        </Grid>
+
+                        <TextBlock
+                            FontSize="10"
+                            Foreground="#6F8199"
+                            Text="Ctrl+Alt+I 重新检查 · 拾取时 Esc 取消 · 右键取消拾取"
+                            TextWrapping="Wrap" />
+                    </StackPanel>
+                </ScrollViewer>
+            </Grid>
+        </Border>
+    </Grid>
+</Window>

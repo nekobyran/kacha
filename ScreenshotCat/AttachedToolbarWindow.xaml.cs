@@ -1,13 +1,9 @@
 using Microsoft.UI;
-using Microsoft.UI.Composition;
-using Microsoft.UI.Composition.SystemBackdrops;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Input;
 using ScreenshotCat.Interop;
 using ScreenshotCat.Services;
-using Windows.Graphics;
-using WinRT;
 using WinRT.Interop;
 
 namespace ScreenshotCat;
@@ -15,20 +11,17 @@ namespace ScreenshotCat;
 public sealed partial class AttachedToolbarWindow : Window
 {
     private const int ToolbarHeightDip = 40;
+    private const int ToolbarWidthDip = 320;
 
     private readonly nint _targetHwnd;
     private readonly Action<nint> _onAnnotateRequested;
     private readonly DispatcherTimer _followTimer = new();
     private readonly TargetWindowTracker _targetWindowTracker;
+    private readonly ToolbarPositioner _positioner;
     private AppWindow? _appWindow;
-    private DesktopAcrylicController? _acrylicController;
-    private SystemBackdropConfiguration? _backdropConfiguration;
     private NativeMethods.POINT _dragStartCursor;
     private NativeMethods.RECT _dragStartTargetRect;
     private bool _isDraggingTarget;
-    private NativeMethods.RECT? _lastTargetRect;
-    private int _lastToolbarY = int.MinValue;
-    private int _lastToolbarHeight;
     private bool _isShown;
 
     public event EventHandler? CancelRequested;
@@ -39,11 +32,13 @@ public sealed partial class AttachedToolbarWindow : Window
         _onAnnotateRequested = onAnnotateRequested;
 
         InitializeComponent();
+        SystemBackdrop = new ScreenshotCat.Services.ToolbarAcrylicBackdrop();
         ConfigureWindow();
         _targetWindowTracker = new TargetWindowTracker(
             targetHwnd,
             DispatcherQueue,
             () => FollowTarget());
+        _positioner = new ToolbarPositioner(this, Root, _appWindow!, () => FollowTarget());
         Activated += AttachedToolbarWindow_Activated;
         Closed += AttachedToolbarWindow_Closed;
 
@@ -73,27 +68,6 @@ public sealed partial class AttachedToolbarWindow : Window
         _isShown = false;
         NativeMethods.ConfigureBorderlessToolWindow(hwnd);
         NativeMethods.DisableDwmBorder(hwnd);
-        ConfigureAcrylic();
-    }
-
-    private void ConfigureAcrylic()
-    {
-        if (!DesktopAcrylicController.IsSupported())
-        {
-            return;
-        }
-
-        _backdropConfiguration = new SystemBackdropConfiguration
-        {
-            IsInputActive = true,
-            Theme = SystemBackdropTheme.Default
-        };
-        _acrylicController = new DesktopAcrylicController
-        {
-            Kind = DesktopAcrylicKind.Thin
-        };
-        _acrylicController.SetSystemBackdropConfiguration(_backdropConfiguration);
-        _ = _acrylicController.AddSystemBackdropTarget(this.As<ICompositionSupportsSystemBackdrop>());
     }
 
     private bool FollowTarget()
@@ -106,21 +80,12 @@ public sealed partial class AttachedToolbarWindow : Window
 
         if (!NativeMethods.IsWindowVisible(_targetHwnd)
             || NativeMethods.IsIconic(_targetHwnd)
-            || !NativeMethods.GetWindowRect(_targetHwnd, out var rect))
+            || !ToolbarPositioner.TryGetTargetBounds(_targetHwnd, out var rect))
         {
             HideToolbar();
             return true;
         }
 
-        var targetWidth = Math.Max(0, rect.Right - rect.Left);
-        var targetHeight = Math.Max(0, rect.Bottom - rect.Top);
-        if (targetWidth < 80 || targetHeight < 80)
-        {
-            HideToolbar();
-            return true;
-        }
-
-        var hwnd = WindowNative.GetWindowHandle(this);
         var foreground = NativeMethods.GetForegroundWindow();
         if (foreground != _targetHwnd
             && NativeMethods.GetAncestor(foreground, NativeMethods.GaRoot) != _targetHwnd)
@@ -129,54 +94,10 @@ public sealed partial class AttachedToolbarWindow : Window
             return true;
         }
 
-        var monitorPoint = new NativeMethods.POINT { X = rect.Left, Y = rect.Top };
-        var monitor = NativeMethods.MonitorFromPoint(monitorPoint, NativeMethods.MonitorDefaultToNearest);
-        var monitorInfo = new NativeMethods.MONITORINFO
-        {
-            cbSize = System.Runtime.InteropServices.Marshal.SizeOf<NativeMethods.MONITORINFO>()
-        };
-        var hasMonitorInfo = NativeMethods.GetMonitorInfo(monitor, ref monitorInfo);
-        var monitorLeft = hasMonitorInfo ? monitorInfo.rcMonitor.Left : rect.Left;
-        var monitorTop = hasMonitorInfo ? monitorInfo.rcMonitor.Top : rect.Top;
-        var monitorRight = hasMonitorInfo ? monitorInfo.rcMonitor.Right : rect.Right;
-        var monitorBottom = hasMonitorInfo ? monitorInfo.rcMonitor.Bottom : rect.Bottom;
-        var toolbarX = Math.Max(rect.Left, monitorLeft);
-        var toolbarWidth = Math.Max(0, Math.Min(rect.Right, monitorRight) - toolbarX);
-        if (toolbarWidth < 240)
+        if (!_positioner.PlaceBesideTarget(rect, ToolbarWidthDip, ToolbarHeightDip))
         {
             HideToolbar();
             return true;
-        }
-
-        var toolbarHeight = NativeMethods.DipToPhysicalPixels(hwnd, ToolbarHeightDip);
-        var y = Math.Clamp(rect.Top - toolbarHeight, monitorTop, Math.Max(monitorTop, monitorBottom - toolbarHeight));
-
-        var currentBoundsMatch = NativeMethods.GetWindowRect(hwnd, out var currentRect)
-            && currentRect.Left == toolbarX
-            && currentRect.Top == y
-            && currentRect.Right - currentRect.Left == toolbarWidth
-            && currentRect.Bottom - currentRect.Top == toolbarHeight;
-        var boundsChanged = !currentBoundsMatch
-            || !_lastTargetRect.HasValue
-            || _lastTargetRect.Value.Left != rect.Left
-            || _lastTargetRect.Value.Top != rect.Top
-            || _lastTargetRect.Value.Right != rect.Right
-            || _lastTargetRect.Value.Bottom != rect.Bottom
-            || _lastToolbarY != y
-            || _lastToolbarHeight != toolbarHeight;
-        if (boundsChanged)
-        {
-            _appWindow?.MoveAndResize(new RectInt32(toolbarX, y, toolbarWidth, toolbarHeight));
-            var settledToolbarHeight = NativeMethods.DipToPhysicalPixels(hwnd, ToolbarHeightDip);
-            if (settledToolbarHeight != toolbarHeight)
-            {
-                toolbarHeight = settledToolbarHeight;
-                y = Math.Clamp(rect.Top - toolbarHeight, monitorTop, Math.Max(monitorTop, monitorBottom - toolbarHeight));
-                _appWindow?.MoveAndResize(new RectInt32(toolbarX, y, toolbarWidth, toolbarHeight));
-            }
-            _lastTargetRect = rect;
-            _lastToolbarY = y;
-            _lastToolbarHeight = toolbarHeight;
         }
 
         if (!_isShown)
@@ -200,11 +121,6 @@ public sealed partial class AttachedToolbarWindow : Window
 
     private void AttachedToolbarWindow_Activated(object sender, WindowActivatedEventArgs args)
     {
-        if (_backdropConfiguration is not null)
-        {
-            _backdropConfiguration.IsInputActive = args.WindowActivationState != WindowActivationState.Deactivated;
-        }
-
         NativeMethods.DisableDwmBorder(WindowNative.GetWindowHandle(this));
     }
 
@@ -270,9 +186,7 @@ public sealed partial class AttachedToolbarWindow : Window
     {
         _followTimer.Stop();
         _targetWindowTracker.Dispose();
+        _positioner.Dispose();
         _isDraggingTarget = false;
-        _acrylicController?.Dispose();
-        _acrylicController = null;
-        _backdropConfiguration = null;
     }
 }

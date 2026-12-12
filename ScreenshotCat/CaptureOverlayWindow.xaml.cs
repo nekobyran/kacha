@@ -66,7 +66,7 @@ public sealed partial class CaptureOverlayWindow : Window
     private bool _fullscreenAnnotationMode;
     private bool _fullscreenTargetSelected;
     private bool _disposed;
-    private bool _windowPickerDesktopRightButtonCaptured;
+    private bool _isSaving;
     private bool _windowPickerEscapeQueued;
     private bool _windowPickerRightButtonCaptured;
     private nint _windowPickerKeyboardHook;
@@ -120,6 +120,11 @@ public sealed partial class CaptureOverlayWindow : Window
         var windowId = Win32Interop.GetWindowIdFromWindow(hwnd);
         var appWindow = AppWindow.GetFromWindowId(windowId);
         _appWindow = appWindow;
+        appWindow.Closing += (_, args) =>
+        {
+            args.Cancel = true;
+            DispatcherQueue.TryEnqueue(RequestClose);
+        };
         var presenter = OverlappedPresenter.Create();
         presenter.SetBorderAndTitleBar(false, false);
         presenter.IsResizable = false;
@@ -226,7 +231,7 @@ public sealed partial class CaptureOverlayWindow : Window
 
         if (NotePanel.Visibility == Visibility.Visible)
         {
-            HideNotePanel();
+            SaveCurrentMarker();
         }
 
         _dragStartDip = point.Position;
@@ -385,16 +390,18 @@ public sealed partial class CaptureOverlayWindow : Window
 
     private void Root_KeyDown(object sender, KeyRoutedEventArgs e)
     {
+        if (AnnotationDialogs.Showing) return;
         if (e.Key == VirtualKey.Escape)
         {
-            if (_fullscreenAnnotationMode)
+            e.Handled = true;
+            if (_fullscreenAnnotationMode && !HasChanges)
             {
                 ExitFullscreenAnnotationMode();
                 e.Handled = true;
                 return;
             }
 
-            Close();
+            RequestClose();
             return;
         }
 
@@ -513,22 +520,71 @@ public sealed partial class CaptureOverlayWindow : Window
         SavedNotesScroller.ChangeView(null, SavedNotesScroller.ScrollableHeight, null);
     }
 
+    public bool HasChanges => _markerNotes.Count != 0 || _annotations.Count != 0 ||
+        (_noteAnchorDip.HasValue && !string.IsNullOrWhiteSpace(NoteBox.Text));
+
+    public async void RequestClose() => await TryCloseAsync();
+
+    public async Task<bool> TryCloseAsync()
+    {
+        if (_isSaving || AnnotationDialogs.Showing) return false;
+        _windowPickerEscapeQueued = false;
+        if (HasChanges)
+        {
+            Activate();
+            var choice = await AnnotationDialogs.ConfirmExitAsync(Root.XamlRoot);
+            if (choice == ContentDialogResult.None)
+            {
+                if (_noteAnchorDip.HasValue) NoteBox.Focus(FocusState.Programmatic);
+                return false;
+            }
+            if (choice == ContentDialogResult.Primary)
+            {
+                await SaveAndCloseAsync();
+                return _disposed;
+            }
+        }
+        Close();
+        return true;
+    }
+
     private async Task SaveAndCloseAsync()
     {
-        if (!_selectionScreenRect.HasValue)
+        if (_isSaving)
         {
-            _selectionScreenRect = _hoverScreenRect ?? _capture.MonitorBounds;
-            UpdateSelectionVisual();
+            return;
         }
 
-        var selection = _selectionScreenRect.Value;
-        var result = _saveService.Save(_capture, selection, _annotations, _markerNotes);
-        await _onSavedAsync(result);
-        Close();
+        SaveCurrentMarker();
+        _isSaving = true;
+        try
+        {
+            if (!_selectionScreenRect.HasValue)
+            {
+                _selectionScreenRect = _hoverScreenRect ?? _capture.MonitorBounds;
+                UpdateSelectionVisual();
+            }
+
+            var selection = _selectionScreenRect.Value;
+            var annotations = _annotations.ToArray();
+            var markerNotes = _markerNotes.ToArray();
+            var result = await Task.Run(() => _saveService.Save(_capture, selection, annotations, markerNotes));
+            await _onSavedAsync(result);
+            Close();
+        }
+        catch (Exception error)
+        {
+            await AnnotationDialogs.ShowAsync(Root.XamlRoot, "保存失败，批注已保留", error.Message, "知道了", "继续编辑");
+        }
+        finally
+        {
+            _isSaving = false;
+        }
     }
 
     private void ShowNotePanel(WPoint anchor)
     {
+        SaveCurrentMarker();
         var x = Math.Clamp(anchor.X - 210, 12, Math.Max(12, Root.ActualWidth - 420 - 12));
         var y = Math.Clamp(anchor.Y - 18, 12, Math.Max(12, Root.ActualHeight - 104 - 12));
         NotePanel.Margin = new Thickness(x, y, 0, 0);
@@ -661,6 +717,11 @@ public sealed partial class CaptureOverlayWindow : Window
             screenPoint,
             _capture.MonitorBounds,
             Environment.ProcessId);
+        EnterPersistentAnnotationWindow(detected);
+    }
+
+    private void EnterPersistentAnnotationWindow(SelectionDetectionService.DetectedWindow? detected)
+    {
         var clamped = ClampSelectionToMonitor(detected?.Bounds);
         if (!clamped.HasValue || detected is null || NativeMethods.IsDesktopLikeWindow(detected.Hwnd))
         {
@@ -740,7 +801,7 @@ public sealed partial class CaptureOverlayWindow : Window
         var toolbar = new FullscreenAnnotationToolbarWindow(
             _hwnd,
             _capture.MonitorBounds,
-            Close,
+            RequestClose,
             EnterFullscreenAnnotationMode,
             ExitFullscreenAnnotationMode,
             SaveAndCloseAsync);
@@ -809,7 +870,6 @@ public sealed partial class CaptureOverlayWindow : Window
     {
         _windowPickerTrackingTimer.Stop();
         _rightLongPressTimer.Stop();
-        _windowPickerDesktopRightButtonCaptured = false;
         _windowPickerEscapeQueued = false;
         _windowPickerRightButtonCaptured = false;
         if (_hwnd != 0 && !_disposed)
@@ -876,10 +936,9 @@ public sealed partial class CaptureOverlayWindow : Window
         var screenPoint = new DPoint(data.pt.X, data.pt.Y);
         if (message == NativeMethods.WmRButtonDown)
         {
-            var selectableWindow = IsSelectableWindowAtScreenPoint(screenPoint);
-            var isInsideMonitor = _capture.MonitorBounds.Contains(screenPoint);
-            _windowPickerRightButtonCaptured = selectableWindow || isInsideMonitor;
-            _windowPickerDesktopRightButtonCaptured = !selectableWindow && isInsideMonitor;
+            // Low-level hook callbacks must stay fast: capture the click here and
+            // resolve the target window on the UI thread.
+            _windowPickerRightButtonCaptured = _capture.MonitorBounds.Contains(screenPoint);
 
             return _windowPickerRightButtonCaptured
                 ? 1
@@ -891,24 +950,34 @@ public sealed partial class CaptureOverlayWindow : Window
             return NativeMethods.CallNextHookEx(_windowPickerMouseHook, nCode, wParam, lParam);
         }
 
-        var desktopRightButton = _windowPickerDesktopRightButtonCaptured;
         _windowPickerRightButtonCaptured = false;
-        _windowPickerDesktopRightButtonCaptured = false;
-        if (desktopRightButton)
+        DispatcherQueue.TryEnqueue(() => HandleWindowPickerRightClick(screenPoint));
+        return 1;
+    }
+
+    private void HandleWindowPickerRightClick(DPoint screenPoint)
+    {
+        if (_fullscreenAnnotationMode || _fullscreenTargetSelected || _disposed)
         {
-            DispatcherQueue.TryEnqueue(SelectFullscreenTarget);
-        }
-        else
-        {
-            DispatcherQueue.TryEnqueue(() => EnterPersistentAnnotationWindowAtScreenPoint(screenPoint));
+            return;
         }
 
-        return 1;
+        var detected = _selectionDetection.DetectTopLevelWindowHandleAtPointFast(
+            screenPoint,
+            _capture.MonitorBounds,
+            Environment.ProcessId);
+        if (detected is null || NativeMethods.IsDesktopLikeWindow(detected.Hwnd))
+        {
+            SelectFullscreenTarget();
+            return;
+        }
+
+        EnterPersistentAnnotationWindow(detected);
     }
 
     private nint WindowPickerKeyboardProc(int nCode, nuint wParam, nint lParam)
     {
-        if (nCode < 0 || _fullscreenAnnotationMode || _disposed)
+        if (nCode < 0 || _fullscreenAnnotationMode || _disposed || AnnotationDialogs.Showing)
         {
             return NativeMethods.CallNextHookEx(_windowPickerKeyboardHook, nCode, wParam, lParam);
         }
@@ -929,7 +998,7 @@ public sealed partial class CaptureOverlayWindow : Window
 
         if (isKeyDown && !_windowPickerEscapeQueued)
         {
-            _windowPickerEscapeQueued = DispatcherQueue.TryEnqueue(Close);
+            _windowPickerEscapeQueued = DispatcherQueue.TryEnqueue(RequestClose);
         }
 
         return 1;
@@ -942,7 +1011,7 @@ public sealed partial class CaptureOverlayWindow : Window
             return false;
         }
 
-        var detected = _selectionDetection.DetectTopLevelWindowHandleAtPoint(
+        var detected = _selectionDetection.DetectTopLevelWindowHandleAtPointFast(
             screenPoint,
             _capture.MonitorBounds,
             Environment.ProcessId);
@@ -957,7 +1026,7 @@ public sealed partial class CaptureOverlayWindow : Window
         }
 
         var screenPoint = DipToScreenPoint(pointDip);
-        var detected = _selectionDetection.DetectTopLevelWindowHandleAtPoint(
+        var detected = _selectionDetection.DetectTopLevelWindowHandleAtPointFast(
             screenPoint,
             _capture.MonitorBounds,
             Environment.ProcessId);
@@ -1203,7 +1272,7 @@ public sealed partial class CaptureOverlayWindow : Window
     private void SelectWindowAtDip(WPoint point)
     {
         var screenPoint = DipToScreenPoint(point);
-        var detected = _selectionDetection.DetectTopLevelWindowHandleAtPoint(
+        var detected = _selectionDetection.DetectTopLevelWindowHandleAtPointFast(
             screenPoint,
             _capture.MonitorBounds,
             Environment.ProcessId);
@@ -1239,7 +1308,7 @@ public sealed partial class CaptureOverlayWindow : Window
         _annotationMode = enabled;
         if (!_annotationMode && NotePanel.Visibility == Visibility.Visible)
         {
-            HideNotePanel();
+            SaveCurrentMarker();
         }
 
         UpdateAnnotationModeUi();

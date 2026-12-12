@@ -12,6 +12,7 @@ public sealed class PersistentWindowService
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "ScreenshotCat",
         "persistent-windows.json");
+    private readonly object _sync = new();
     private readonly List<PersistentWindowTarget> _targets;
 
     public PersistentWindowService()
@@ -24,16 +25,35 @@ public sealed class PersistentWindowService
         }
     }
 
+    public bool HasTargets
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _targets.Count > 0;
+            }
+        }
+    }
+
     public void Remember(nint hwnd)
     {
         var target = Describe(hwnd);
-        if (target is null || _targets.Contains(target))
+        if (target is null)
         {
             return;
         }
 
-        _targets.Add(target);
-        Save();
+        lock (_sync)
+        {
+            if (_targets.Contains(target))
+            {
+                return;
+            }
+
+            _targets.Add(target);
+            Save();
+        }
     }
 
     public void Forget(nint hwnd)
@@ -44,19 +64,33 @@ public sealed class PersistentWindowService
             return;
         }
 
-        var removed = _targets.RemoveAll(item => item == target);
-        if (removed == 0)
+        lock (_sync)
         {
-            _targets.RemoveAll(item => string.Equals(
-                item.ProcessName,
-                target.ProcessName,
-                StringComparison.OrdinalIgnoreCase));
+            var removed = _targets.RemoveAll(item => item == target);
+            if (removed == 0)
+            {
+                _targets.RemoveAll(item => string.Equals(
+                    item.ProcessName,
+                    target.ProcessName,
+                    StringComparison.OrdinalIgnoreCase));
+            }
+            Save();
         }
-        Save();
     }
 
     public IReadOnlyList<nint> ResolveAvailableWindows()
     {
+        PersistentWindowTarget[] targets;
+        lock (_sync)
+        {
+            if (_targets.Count == 0)
+            {
+                return [];
+            }
+
+            targets = _targets.ToArray();
+        }
+
         var candidates = new List<(nint Hwnd, string ProcessName, string Title)>();
         NativeMethods.EnumWindows((hwnd, _) =>
         {
@@ -75,7 +109,7 @@ public sealed class PersistentWindowService
         }, 0);
 
         var resolved = new List<nint>();
-        foreach (var target in _targets)
+        foreach (var target in targets)
         {
             var processMatches = candidates
                 .Where(candidate => string.Equals(

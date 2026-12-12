@@ -1,6 +1,3 @@
-using System.Drawing;
-using System.Drawing.Drawing2D;
-using System.Drawing.Imaging;
 using System.Globalization;
 using System.Text;
 using ScreenshotCat.Models;
@@ -19,18 +16,19 @@ public sealed class AnnotationSessionSaveService
         Directory.CreateDirectory(_outputDirectory);
     }
 
-    public AnnotationSessionSaveResult Save(
-        string snapshotPath,
-        IReadOnlyList<AnnotationSessionComment> comments)
+    public AnnotationSessionSaveResult Save(IReadOnlyList<AnnotationSessionComment> comments)
     {
-        if (!File.Exists(snapshotPath))
-        {
-            throw new FileNotFoundException("批注底图不存在。", snapshotPath);
-        }
-
         if (comments.Count == 0)
         {
             throw new InvalidOperationException("请先添加至少一条批注。");
+        }
+
+        foreach (var comment in comments)
+        {
+            if (!File.Exists(comment.SourcePath))
+            {
+                throw new FileNotFoundException("批注底图不存在。", comment.SourcePath);
+            }
         }
 
         var sessionName = $"annotation-{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}";
@@ -38,20 +36,12 @@ public sealed class AnnotationSessionSaveService
         Directory.CreateDirectory(sessionDirectory);
 
         var imagePaths = new List<string>(comments.Count);
-        using var source = new Bitmap(snapshotPath);
         foreach (var comment in comments)
         {
-            using var annotated = new Bitmap(source.Width, source.Height, PixelFormat.Format32bppPArgb);
-            using (var graphics = Graphics.FromImage(annotated))
-            {
-                graphics.DrawImageUnscaled(source, 0, 0);
-                DrawComment(graphics, comment, annotated.Size);
-            }
-
             var imagePath = Path.Combine(
                 sessionDirectory,
                 $"annotation-{comment.Index.ToString("D2", CultureInfo.InvariantCulture)}.png");
-            annotated.Save(imagePath, ImageFormat.Png);
+            RustCore.RenderComment(comment.SourcePath, comment, imagePath);
             imagePaths.Add(imagePath);
         }
 
@@ -59,56 +49,6 @@ public sealed class AnnotationSessionSaveService
         var textPath = Path.Combine(sessionDirectory, "annotations.txt");
         File.WriteAllText(textPath, summary, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
         return new AnnotationSessionSaveResult(imagePaths, summary, textPath);
-    }
-
-    private static void DrawComment(Graphics graphics, AnnotationSessionComment comment, Size imageSize)
-    {
-        graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
-
-        var selection = new RectangleF(
-            (float)Math.Clamp(comment.Selection.X, 0, imageSize.Width),
-            (float)Math.Clamp(comment.Selection.Y, 0, imageSize.Height),
-            (float)Math.Clamp(comment.Selection.Width, 1, imageSize.Width),
-            (float)Math.Clamp(comment.Selection.Height, 1, imageSize.Height));
-        selection.Width = Math.Min(selection.Width, imageSize.Width - selection.X);
-        selection.Height = Math.Min(selection.Height, imageSize.Height - selection.Y);
-
-        var blue = Color.FromArgb(255, 22, 139, 250);
-        using var selectionFill = new SolidBrush(Color.FromArgb(58, blue));
-        using var selectionPen = new Pen(blue, 4);
-        graphics.FillRectangle(selectionFill, selection);
-        graphics.DrawRectangle(selectionPen, selection.X, selection.Y, selection.Width, selection.Height);
-
-        const float badgeSize = 34;
-        var badgeX = (float)Math.Clamp(comment.Anchor.X - badgeSize / 2, 0, imageSize.Width - badgeSize);
-        var badgeY = (float)Math.Clamp(comment.Anchor.Y - badgeSize / 2, 0, imageSize.Height - badgeSize);
-        var badge = new RectangleF(badgeX, badgeY, badgeSize, badgeSize);
-        using var badgeBrush = new SolidBrush(blue);
-        using var badgeBorder = new Pen(Color.White, 2);
-        graphics.FillEllipse(badgeBrush, badge);
-        graphics.DrawEllipse(badgeBorder, badge);
-
-        var tail = new[]
-        {
-            new PointF(badgeX + badgeSize * 0.36f, badgeY + badgeSize - 3),
-            new PointF(badgeX + badgeSize * 0.64f, badgeY + badgeSize - 3),
-            new PointF(badgeX + badgeSize * 0.50f, badgeY + badgeSize + 7)
-        };
-        graphics.FillPolygon(badgeBrush, tail);
-
-        using var font = new Font("Segoe UI", 15, FontStyle.Bold, GraphicsUnit.Pixel);
-        using var textFormat = new StringFormat
-        {
-            Alignment = StringAlignment.Center,
-            LineAlignment = StringAlignment.Center
-        };
-        graphics.DrawString(
-            comment.Index.ToString(CultureInfo.InvariantCulture),
-            font,
-            Brushes.White,
-            badge,
-            textFormat);
     }
 
     private static string ComposeSummary(

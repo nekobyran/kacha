@@ -63,6 +63,10 @@ public readonly record struct HotkeyBinding(HotkeyModifiers Modifiers, uint Virt
 
     public static HotkeyBinding CtrlAltN => new(HotkeyModifiers.Control | HotkeyModifiers.Alt, 'N');
 
+    // Dedicated direct-annotation entry. Kept separate from the capture
+    // shortcuts so idle Ctrl+Tab stays free for the focused application.
+    public static HotkeyBinding CtrlAltA => new(HotkeyModifiers.Control | HotkeyModifiers.Alt, 'A');
+
     public bool IsReservedForAnnotation => VirtualKey == VkTab;
 
     public static bool TryParse(string? value, out HotkeyBinding binding, out string error)
@@ -269,6 +273,12 @@ public sealed record HotkeySettings(HotkeyBinding PrimaryCapture, HotkeyBinding 
         if (PrimaryCapture.IsReservedForAnnotation || SecondaryCapture.IsReservedForAnnotation)
         {
             error = "Tab 相关组合已用于批注操作，不能绑定为截图快捷键。";
+            return false;
+        }
+
+        if (PrimaryCapture == HotkeyBinding.CtrlAltA || SecondaryCapture == HotkeyBinding.CtrlAltA)
+        {
+            error = "Ctrl+Alt+A 已用于直接进入批注，不能绑定为截图快捷键。";
             return false;
         }
 

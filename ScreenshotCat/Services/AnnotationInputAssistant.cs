@@ -34,6 +34,7 @@ internal sealed class AnnotationInputAssistant
     public void Reset()
     {
         _version++;
+        _recognizer?.Dispose();
         _status.Text = string.Empty;
         UpdateSuggestions();
     }
@@ -57,47 +58,78 @@ internal sealed class AnnotationInputAssistant
         }
     }
 
+    private static bool _voiceConsent;
+    private SpeechRecognizer? _recognizer;
+
     private async void VoiceButton_Click(object sender, RoutedEventArgs e)
     {
         var version = _version;
         _voiceButton.IsEnabled = false;
-        _status.Text = "正在准备语音输入…";
         try
         {
+            if (!_voiceConsent)
+            {
+                var consent = await AnnotationDialogs.ShowAsync(_input.XamlRoot, "允许使用语音输入吗？",
+                    "点击同意后，本次运行中可在批注框使用麦克风。Windows 在线听写会将语音发送给微软进行识别。你也可以继续打字。",
+                    "同意并听写", "暂不开启");
+                if (version != _version || consent != ContentDialogResult.Primary) return;
+                _voiceConsent = true;
+            }
+
+            _status.Text = "正在准备语音输入…";
             using var recognizer = new SpeechRecognizer(new Language("zh-CN"));
+            _recognizer = recognizer;
             recognizer.Constraints.Add(new SpeechRecognitionTopicConstraint(SpeechRecognitionScenario.Dictation, "dictation"));
             var compilation = await recognizer.CompileConstraintsAsync();
             if (version != _version) return;
             if (compilation.Status != SpeechRecognitionResultStatus.Success)
             {
-                _status.Text = "语音输入不可用，请检查 Windows 语音设置。";
+                await OfferSettingsAsync("中文听写无法启动（" + compilation.Status + "）。请检查已安装的中文语音包。", "speech");
                 return;
             }
 
             _status.Text = "正在聆听，请说出批注…";
             var result = await recognizer.RecognizeAsync();
             if (version != _version) return;
-            if (result.Status == SpeechRecognitionResultStatus.Success)
+            if (result.Status != SpeechRecognitionResultStatus.Success)
             {
-                var start = _input.SelectionStart;
-                _input.Text = _input.Text.Remove(start, _input.SelectionLength).Insert(start, result.Text);
-                _input.SelectionStart = start + result.Text.Length;
-                _input.Focus(FocusState.Programmatic);
-                _status.Text = string.Empty;
+                _status.Text = $"未识别到语音（{result.Status}），请重试。";
+                return;
             }
-            else
-            {
-                _status.Text = "未识别到语音，请重试。";
-            }
+            var start = _input.SelectionStart;
+            _input.Text = _input.Text.Remove(start, _input.SelectionLength).Insert(start, result.Text);
+            _input.SelectionStart = start + result.Text.Length;
+            _input.Focus(FocusState.Programmatic);
+            _status.Text = string.Empty;
         }
-        catch (Exception)
+        catch (Exception error) when (version == _version)
         {
-            if (version == _version)
-                _status.Text = "语音输入不可用，请检查麦克风权限和 Windows 语音设置。";
+            var code = unchecked((uint)error.HResult);
+            if (code == 0x80045509)
+                await OfferSettingsAsync("Windows 尚未允许在线听写。请在系统设置中开启在线语音识别，再回来点击语音输入。", "privacy-speech");
+            else if (code == 0x80070005)
+                await OfferSettingsAsync("Windows 拒绝了麦克风访问。请允许桌面应用访问麦克风，再回来点击语音输入。", "privacy-microphone");
+            else
+                await OfferSettingsAsync($"听写启动失败（0x{code:X8}）。请检查中文语音包和语音识别设置。也可以在输入框按 Win + H。", "speech");
+        }
+        catch (Exception) when (version != _version)
+        {
+            // The draft was closed while Windows was processing recognition.
         }
         finally
         {
+            _recognizer = null;
             _voiceButton.IsEnabled = true;
         }
+    }
+
+    private async Task OfferSettingsAsync(string message, string page)
+    {
+        _status.Text = message;
+        var choice = await AnnotationDialogs.ShowAsync(_input.XamlRoot, "语音输入需要系统授权或设置",
+            message, "打开系统设置", "继续打字");
+        if (choice != ContentDialogResult.Primary) return;
+        if (!await Windows.System.Launcher.LaunchUriAsync(new Uri($"ms-settings:{page}")))
+            _status.Text = "无法打开设置，请在 Windows 设置中搜索麦克风或语音。";
     }
 }

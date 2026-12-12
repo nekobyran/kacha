@@ -1,11 +1,8 @@
 using Microsoft.UI;
-using Microsoft.UI.Composition;
-using Microsoft.UI.Composition.SystemBackdrops;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using ScreenshotCat.Interop;
-using Windows.Graphics;
-using WinRT;
+using ScreenshotCat.Services;
 using WinRT.Interop;
 using DRectangle = System.Drawing.Rectangle;
 
@@ -14,6 +11,7 @@ namespace ScreenshotCat;
 public sealed partial class FullscreenAnnotationToolbarWindow : Window
 {
     private const int ToolbarHeightDip = 40;
+    private const int ToolbarWidthDip = 344;
 
     private readonly nint _ownerHwnd;
     private readonly DRectangle _monitorBounds;
@@ -21,11 +19,12 @@ public sealed partial class FullscreenAnnotationToolbarWindow : Window
     private readonly Action _onAnnotate;
     private readonly Action _onExitAnnotation;
     private readonly Func<Task> _onSaveAsync;
+    private readonly ToolbarPositioner _positioner;
     private AppWindow? _appWindow;
-    private DesktopAcrylicController? _acrylicController;
-    private SystemBackdropConfiguration? _backdropConfiguration;
+    private AppWindow? _ownerAppWindow;
     private bool _annotationMode;
     private bool _isSaving;
+    private bool _isShown;
 
     public FullscreenAnnotationToolbarWindow(
         nint ownerHwnd,
@@ -43,23 +42,54 @@ public sealed partial class FullscreenAnnotationToolbarWindow : Window
         _onSaveAsync = onSaveAsync;
 
         InitializeComponent();
+        SystemBackdrop = new ScreenshotCat.Services.ToolbarAcrylicBackdrop();
         ConfigureWindow();
+        _positioner = new ToolbarPositioner(this, Root, _appWindow!, PositionAtMonitorTop);
+        if (_ownerHwnd != 0)
+        {
+            _ownerAppWindow = AppWindow.GetFromWindowId(Win32Interop.GetWindowIdFromWindow(_ownerHwnd));
+            if (_ownerAppWindow is not null)
+            {
+                _ownerAppWindow.Changed += OwnerAppWindow_Changed;
+            }
+        }
         Activated += ToolbarWindow_Activated;
         Closed += ToolbarWindow_Closed;
     }
 
     public void ShowAtMonitorTop()
     {
+        _isShown = true;
+        PositionAtMonitorTop();
         var hwnd = WindowNative.GetWindowHandle(this);
-        var height = NativeMethods.DipToPhysicalPixels(hwnd, ToolbarHeightDip);
-        _appWindow?.MoveAndResize(new RectInt32(
-            _monitorBounds.Left,
-            _monitorBounds.Top,
-            _monitorBounds.Width,
-            height));
-        NativeMethods.ApplyBorderlessRegion(hwnd, _monitorBounds.Width, height);
         _appWindow?.Show(activateWindow: false);
         NativeMethods.BringWindowToTop(hwnd);
+    }
+
+    private void PositionAtMonitorTop()
+    {
+        if (!_isShown)
+        {
+            return;
+        }
+
+        if (!ToolbarPositioner.TryGetTargetBounds(_ownerHwnd, out var bounds))
+        {
+            bounds = new NativeMethods.RECT
+            {
+                Left = _monitorBounds.Left,
+                Top = _monitorBounds.Top,
+                Right = _monitorBounds.Right,
+                Bottom = _monitorBounds.Bottom
+            };
+        }
+
+        _positioner.PlaceAtTop(bounds, ToolbarWidthDip, ToolbarHeightDip);
+    }
+
+    private void OwnerAppWindow_Changed(AppWindow sender, AppWindowChangedEventArgs args)
+    {
+        PositionAtMonitorTop();
     }
 
     public void SetAnnotationMode(bool annotationMode)
@@ -79,27 +109,6 @@ public sealed partial class FullscreenAnnotationToolbarWindow : Window
         _appWindow.Hide();
         NativeMethods.ConfigureBorderlessToolWindow(hwnd, _ownerHwnd);
         NativeMethods.DisableDwmBorder(hwnd);
-        ConfigureAcrylic();
-    }
-
-    private void ConfigureAcrylic()
-    {
-        if (!DesktopAcrylicController.IsSupported())
-        {
-            return;
-        }
-
-        _backdropConfiguration = new SystemBackdropConfiguration
-        {
-            IsInputActive = true,
-            Theme = SystemBackdropTheme.Default
-        };
-        _acrylicController = new DesktopAcrylicController
-        {
-            Kind = DesktopAcrylicKind.Thin
-        };
-        _acrylicController.SetSystemBackdropConfiguration(_backdropConfiguration);
-        _ = _acrylicController.AddSystemBackdropTarget(this.As<ICompositionSupportsSystemBackdrop>());
     }
 
     private void CloseButton_Click(object sender, RoutedEventArgs e) => _onClose();
@@ -137,18 +146,17 @@ public sealed partial class FullscreenAnnotationToolbarWindow : Window
 
     private void ToolbarWindow_Activated(object sender, WindowActivatedEventArgs args)
     {
-        if (_backdropConfiguration is not null)
-        {
-            _backdropConfiguration.IsInputActive = args.WindowActivationState != WindowActivationState.Deactivated;
-        }
-
         NativeMethods.DisableDwmBorder(WindowNative.GetWindowHandle(this));
     }
 
     private void ToolbarWindow_Closed(object sender, WindowEventArgs args)
     {
-        _acrylicController?.Dispose();
-        _acrylicController = null;
-        _backdropConfiguration = null;
+        _isShown = false;
+        if (_ownerAppWindow is not null)
+        {
+            _ownerAppWindow.Changed -= OwnerAppWindow_Changed;
+            _ownerAppWindow = null;
+        }
+        _positioner.Dispose();
     }
 }

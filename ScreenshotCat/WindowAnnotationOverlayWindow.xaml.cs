@@ -34,6 +34,7 @@ public sealed partial class WindowAnnotationOverlayWindow : Window
     private readonly DispatcherTimer _followTimer = new();
     private readonly TargetWindowTracker _targetWindowTracker;
     private readonly List<AnnotationSessionComment> _comments = [];
+    private readonly HashSet<string> _snapshotPaths = new(StringComparer.OrdinalIgnoreCase);
     private string? _snapshotPath;
     private System.Drawing.Size _snapshotPixelSize;
     private AppWindow? _appWindow;
@@ -46,7 +47,9 @@ public sealed partial class WindowAnnotationOverlayWindow : Window
     private NativeMethods.RECT? _lastTargetRect;
     private bool _isShown;
     private bool _isClosed;
+    private bool _isSaving;
     private int _snapshotRefreshVersion;
+    private bool _refreshing;
     private nint _companionToolbarHwnd;
 
     public int CommentCount => _comments.Count;
@@ -57,6 +60,36 @@ public sealed partial class WindowAnnotationOverlayWindow : Window
 
     private bool _isPaused;
 
+    public bool HasDraft => _draftSelection.HasValue && !string.IsNullOrWhiteSpace(NoteBox.Text);
+
+    public void CommitDraft()
+    {
+        if (HasDraft) SaveNote();
+    }
+
+    public XamlRoot DialogRoot(MainWindow main)
+    {
+        if (_isShown && Root.XamlRoot is not null)
+        {
+            Activate();
+            return Root.XamlRoot;
+        }
+        main.ShowFromBackground();
+        return main.Content.XamlRoot;
+    }
+
+    public void ResumeEditing()
+    {
+        if (_isPaused) return;
+        Activate();
+        if (HasDraft)
+        {
+            NotePanel.IsOpen = true;
+            NoteBox.Focus(FocusState.Programmatic);
+        }
+        else Root.Focus(FocusState.Programmatic);
+    }
+
     public void SetPaused(bool paused)
     {
         if (_isPaused == paused)
@@ -64,7 +97,8 @@ public sealed partial class WindowAnnotationOverlayWindow : Window
             return;
         }
 
-        CancelDraft();
+        if (HasDraft) CommitDraft();
+        else CancelDraft();
         _isPaused = paused;
         var hwnd = WindowNative.GetWindowHandle(this);
         if (paused)
@@ -100,6 +134,8 @@ public sealed partial class WindowAnnotationOverlayWindow : Window
 
         InitializeComponent();
         _inputAssistant = new AnnotationInputAssistant(NoteBox, VoiceButton, VoiceStatus, SuggestionPanel);
+        NoteBox.TextChanged += (_, _) => CommentCountChanged?.Invoke(this,
+            _comments.Count + (HasDraft && !_editingCommentIndex.HasValue ? 1 : 0));
         ConfigureWindow();
         _targetWindowTracker = new TargetWindowTracker(targetHwnd, DispatcherQueue, FollowTarget);
         Activated += (_, _) => NativeMethods.DisableDwmBorder(WindowNative.GetWindowHandle(this));
@@ -122,6 +158,11 @@ public sealed partial class WindowAnnotationOverlayWindow : Window
         var windowId = Win32Interop.GetWindowIdFromWindow(hwnd);
         _appWindow = AppWindow.GetFromWindowId(windowId);
 
+        _appWindow.Closing += (_, args) =>
+        {
+            args.Cancel = true;
+            DispatcherQueue.TryEnqueue(() => RequestExitAnnotationMode());
+        };
         _appWindow.IsShownInSwitchers = false;
         _appWindow.Hide();
         _isShown = false;
@@ -132,17 +173,38 @@ public sealed partial class WindowAnnotationOverlayWindow : Window
 
     private async Task RefreshTargetSnapshotAsync(bool activateWhenReady)
     {
+        _refreshing = true;
         var refreshVersion = ++_snapshotRefreshVersion;
         var previousPath = _snapshotPath;
         var capture = await Task.Run(TryCaptureTargetSnapshot);
         if (capture is null)
         {
+            if (!_isClosed && !_isPaused && refreshVersion == _snapshotRefreshVersion)
+                await ReportCaptureFailureAsync("没有取得当前窗口画面。请恢复目标窗口后暂停再继续。");
             return;
         }
 
+        _snapshotPaths.Add(capture.Path);
         if (_isClosed || _isPaused || refreshVersion != _snapshotRefreshVersion)
         {
             DeleteSnapshot(capture.Path);
+            return;
+        }
+
+        if (previousPath is not null
+            && !string.Equals(previousPath, capture.Path, StringComparison.OrdinalIgnoreCase)
+            && await Task.Run(() => SnapshotsMatch(previousPath, capture.Path)))
+        {
+            if (_isClosed || _isPaused || refreshVersion != _snapshotRefreshVersion)
+            {
+                DeleteSnapshot(capture.Path);
+                return;
+            }
+
+            DeleteSnapshot(capture.Path);
+            _refreshing = false;
+            FollowTarget();
+            ActivateWhenReady(activateWhenReady);
             return;
         }
 
@@ -154,9 +216,11 @@ public sealed partial class WindowAnnotationOverlayWindow : Window
             image = new BitmapImage();
             await image.SetSourceAsync(stream);
         }
-        catch
+        catch (Exception error)
         {
             DeleteSnapshot(capture.Path);
+            if (!_isClosed && !_isPaused && refreshVersion == _snapshotRefreshVersion)
+                await ReportCaptureFailureAsync(error.Message);
             return;
         }
 
@@ -168,19 +232,49 @@ public sealed partial class WindowAnnotationOverlayWindow : Window
 
         _snapshotPath = capture.Path;
         _snapshotPixelSize = capture.PixelSize;
+        _refreshing = false;
         TargetSnapshot.Source = image;
-        if (!string.IsNullOrWhiteSpace(previousPath)
-            && !string.Equals(previousPath, capture.Path, StringComparison.OrdinalIgnoreCase))
+        CancelDraft();
+        RebuildCommentUi();
+        ReleaseSnapshotIfUnused(previousPath, _snapshotPath);
+        FollowTarget();
+        ActivateWhenReady(activateWhenReady);
+    }
+
+    private async Task ReportCaptureFailureAsync(string message)
+    {
+        var main = ((App)Application.Current).MainWindow!;
+        await AnnotationDialogs.ShowAsync(DialogRoot(main), "无法更新批注底图", message, "知道了", "关闭");
+    }
+
+    private void ActivateWhenReady(bool activateWhenReady)
+    {
+        if (!activateWhenReady || !_isShown)
         {
-            DeleteSnapshot(previousPath);
+            return;
         }
 
-        FollowTarget();
-        if (activateWhenReady && _isShown)
+        Activate();
+        NativeMethods.DisableDwmBorder(WindowNative.GetWindowHandle(this));
+        Root.Focus(FocusState.Programmatic);
+    }
+
+    private static bool SnapshotsMatch(string? firstPath, string? secondPath)
+    {
+        if (string.IsNullOrEmpty(firstPath) || string.IsNullOrEmpty(secondPath))
         {
-            Activate();
-            NativeMethods.DisableDwmBorder(WindowNative.GetWindowHandle(this));
-            Root.Focus(FocusState.Programmatic);
+            return false;
+        }
+
+        try
+        {
+            return File.ReadAllBytes(firstPath).AsSpan()
+                .SequenceEqual(File.ReadAllBytes(secondPath));
+        }
+        catch (IOException error)
+        {
+            System.Diagnostics.Trace.TraceWarning(error.Message);
+            return false;
         }
     }
 
@@ -346,6 +440,7 @@ public sealed partial class WindowAnnotationOverlayWindow : Window
 
     private void FollowTarget()
     {
+        if (AnnotationDialogs.Showing) return;
         if (_targetHwnd == 0 || !NativeMethods.IsWindow(_targetHwnd))
         {
             CloseAfterSustainedTargetLoss();
@@ -369,7 +464,7 @@ public sealed partial class WindowAnnotationOverlayWindow : Window
         }
 
         _targetUnavailableTicks = 0;
-        if (_isPaused || TargetSnapshot.Source is null)
+        if (_isPaused || _refreshing || TargetSnapshot.Source is null)
         {
             HideOverlay();
             return;
@@ -428,9 +523,9 @@ public sealed partial class WindowAnnotationOverlayWindow : Window
     private void CloseAfterSustainedTargetLoss()
     {
         _targetUnavailableTicks++;
-        if (_targetUnavailableTicks >= 25)
+        if (_targetUnavailableTicks == 25)
         {
-            Close();
+            RequestExitAnnotationMode(false);
         }
     }
 
@@ -448,7 +543,8 @@ public sealed partial class WindowAnnotationOverlayWindow : Window
             return;
         }
 
-        CancelDraft();
+        if (HasDraft) CommitDraft();
+        else CancelDraft();
         HintPill.Visibility = Visibility.Collapsed;
         _dragStart = ClampToContent(point.Position);
         _currentPoint = _dragStart;
@@ -502,7 +598,6 @@ public sealed partial class WindowAnnotationOverlayWindow : Window
 
     public void RequestExitAnnotationMode(bool returnToPersistentToolbar = true)
     {
-        CancelDraft();
         ReturnToPersistentToolbarOnExit = returnToPersistentToolbar;
         if (ExitAnnotationModeRequested is null)
         {
@@ -537,6 +632,12 @@ public sealed partial class WindowAnnotationOverlayWindow : Window
             return;
         }
 
+        var sourcePath = _snapshotPath;
+        if (sourcePath is null)
+        {
+            return;
+        }
+
         var selectionDip = _draftSelection.Value;
         var selection = DipRectToSnapshot(selectionDip);
         var index = _comments.Count + 1;
@@ -551,7 +652,7 @@ public sealed partial class WindowAnnotationOverlayWindow : Window
         }
         else
         {
-            _comments.Add(new AnnotationSessionComment(index, text, anchor, selection));
+            _comments.Add(new AnnotationSessionComment(index, text, anchor, selection, sourcePath));
         }
 
         CancelDraft();
@@ -576,6 +677,14 @@ public sealed partial class WindowAnnotationOverlayWindow : Window
     {
         CancelDraft();
         _comments.Clear();
+        if (!_isSaving)
+        {
+            foreach (var path in _snapshotPaths.ToArray())
+            {
+                ReleaseSnapshotIfUnused(path, _snapshotPath);
+            }
+        }
+
         AnnotationCanvas.Children.Clear();
         CommentPreviewList.Children.Clear();
         CommentPreviewPanel.Visibility = Visibility.Collapsed;
@@ -584,15 +693,35 @@ public sealed partial class WindowAnnotationOverlayWindow : Window
         Root.Focus(FocusState.Programmatic);
     }
 
-    public AnnotationSessionSaveResult? SaveAnnotations()
+    public void SetSaving(bool saving)
     {
-        CancelDraft();
-        if (_comments.Count == 0 || _snapshotPath is null)
+        _isSaving = saving;
+        if (saving)
+        {
+            _snapshotRefreshVersion++;
+        }
+
+        if (_isClosed)
+        {
+            if (!saving)
+            {
+                DeleteAllSnapshots();
+            }
+            return;
+        }
+
+        Root.IsHitTestVisible = !saving;
+    }
+
+    public async Task<AnnotationSessionSaveResult?> SaveAnnotationsAsync()
+    {
+        if (_comments.Count == 0)
         {
             return null;
         }
 
-        return _saveService.Save(_snapshotPath, _comments);
+        var comments = _comments.ToArray();
+        return await Task.Run(() => _saveService.Save(comments));
     }
 
     private void DrawCommentBadge(AnnotationSessionComment comment)
@@ -711,7 +840,11 @@ public sealed partial class WindowAnnotationOverlayWindow : Window
         CommentPreviewList.Children.Clear();
         foreach (var comment in _comments)
         {
-            DrawCommentBadge(comment);
+            if (IsCommentOnActiveSnapshot(comment))
+            {
+                DrawCommentBadge(comment);
+            }
+
             AddCommentPreview(comment);
         }
 
@@ -720,6 +853,10 @@ public sealed partial class WindowAnnotationOverlayWindow : Window
             CommentPreviewPanel.Visibility = Visibility.Collapsed;
         }
     }
+
+    private bool IsCommentOnActiveSnapshot(AnnotationSessionComment comment) =>
+        _snapshotPath is not null
+        && string.Equals(comment.SourcePath, _snapshotPath, StringComparison.OrdinalIgnoreCase);
 
     private WRect DipRectToSnapshot(WRect rect)
     {
@@ -821,22 +958,68 @@ public sealed partial class WindowAnnotationOverlayWindow : Window
         _followTimer.Stop();
         _targetWindowTracker.Dispose();
         TargetSnapshot.Source = null;
-        if (_snapshotPath is not null)
+        if (!_isSaving)
         {
-            DeleteSnapshot(_snapshotPath);
+            DeleteAllSnapshots();
         }
     }
 
-    private static void DeleteSnapshot(string path)
+    private void ReleaseSnapshotIfUnused(string? path, string? keepPath)
     {
+        if (_isSaving || string.IsNullOrEmpty(path)
+            || string.Equals(path, keepPath, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        if (!_comments.Exists(comment =>
+                string.Equals(comment.SourcePath, path, StringComparison.OrdinalIgnoreCase)))
+        {
+            DeleteSnapshot(path);
+        }
+    }
+
+    private void DeleteAllSnapshots()
+    {
+        if (_snapshotPath is not null)
+        {
+            _snapshotPaths.Add(_snapshotPath);
+        }
+
+        foreach (var path in _snapshotPaths.ToArray())
+        {
+            DeleteSnapshot(path);
+        }
+
+        _snapshotPath = null;
+    }
+
+    private void DeleteSnapshot(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return;
+        }
+
+        _snapshotPaths.Remove(path);
         try
         {
-            File.Delete(path);
+            var fullPath = System.IO.Path.GetFullPath(path);
+            var tempRoot = System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(System.IO.Path.GetTempPath()));
+            var directory = System.IO.Path.GetDirectoryName(fullPath);
+            var fileName = System.IO.Path.GetFileName(fullPath);
+            if (!string.Equals(directory, tempRoot, StringComparison.OrdinalIgnoreCase)
+                || string.IsNullOrEmpty(fileName)
+                || !fileName.StartsWith("ScreenshotCat-annotation-", StringComparison.Ordinal)
+                || !File.Exists(fullPath))
+            {
+                return;
+            }
+
+            if (new FileInfo(fullPath).LinkTarget is null) File.Delete(fullPath);
         }
-        catch
-        {
-            // Temporary snapshots are best-effort cleanup only.
-        }
+        catch (IOException error) { System.Diagnostics.Trace.TraceWarning(error.Message); }
+        catch (UnauthorizedAccessException error) { System.Diagnostics.Trace.TraceWarning(error.Message); }
     }
 
     private sealed record CapturedSnapshot(string Path, System.Drawing.Size PixelSize);

@@ -114,9 +114,11 @@ public sealed class AnnotationHotkeyGesture
         }
 
         // A tap leaves annotation mode through the usual exit, a hold cancels it outright.
-        var action = _escapeLongPressHandled || timestamp - _escapePressedAt >= LongPressMilliseconds
+        var action = _escapeLongPressHandled
             ? AnnotationHotkeyAction.None
-            : AnnotationHotkeyAction.ExitAnnotation;
+            : timestamp - _escapePressedAt >= LongPressMilliseconds
+                ? AnnotationHotkeyAction.CancelAnnotation
+                : AnnotationHotkeyAction.ExitAnnotation;
         var targetHwnd = _escapeTargetHwnd;
         _escapeDown = false;
         _escapeLongPressHandled = false;
@@ -147,5 +149,19 @@ public sealed class AnnotationHotkeyGesture
 
         _plainTabDown = false;
         return new AnnotationHotkeyGestureResult(Handled: true);
+    }
+
+    /// <summary>Clears any half-finished gesture when the annotation session ends.</summary>
+    public void Reset()
+    {
+        _ctrlTabDown = false;
+        _ctrlTabLongPressHandled = false;
+        _escapeDown = false;
+        _escapeLongPressHandled = false;
+        _plainTabDown = false;
+        _ctrlTabPressedAt = 0;
+        _escapePressedAt = 0;
+        _ctrlTabTargetHwnd = 0;
+        _escapeTargetHwnd = 0;
     }
 }

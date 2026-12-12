@@ -9,7 +9,7 @@
     Title="kacha"
     mc:Ignorable="d">
     <Window.SystemBackdrop>
-        <MicaBackdrop />
+        <DesktopAcrylicBackdrop />
     </Window.SystemBackdrop>
 
     <Grid>
@@ -22,6 +22,15 @@
             <TitleBar.IconSource>
                 <ImageIconSource ImageSource="Assets/AppIcon.ico" />
             </TitleBar.IconSource>
+            <TitleBar.RightHeader>
+                <Button x:Name="InspectButton" Click="InspectButton_Click"
+                        Style="{ThemeResource SubtleButtonStyle}" AutomationProperties.Name="组件检查">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <FontIcon Glyph="&#xE773;" FontSize="14"/>
+                        <TextBlock Text="组件检查" FontSize="13"/>
+                    </StackPanel>
+                </Button>
+            </TitleBar.RightHeader>
         </TitleBar>
 
         <!--
@@ -30,5 +39,7 @@
             navigation events and the Loaded lifecycle.
         -->
         <Frame x:Name="RootFrame" Grid.Row="1" />
+        <InfoBar x:Name="CaptureError" Grid.Row="1" VerticalAlignment="Top" Severity="Error"
+                 Title="无法开始截图" Margin="16,8" />
     </Grid>
 </Window>

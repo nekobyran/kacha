@@ -1,6 +1,7 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using ScreenshotCat.Models;
+using ScreenshotCat.Services;
 
 namespace ScreenshotCat;
 
@@ -24,6 +25,7 @@ public sealed partial class MainPage : Page
 
         RefreshHotkeyStatus();
         _mainWindow.ScreenshotSaved += MainWindow_ScreenshotSaved;
+        _mainWindow.HotkeyStatusChanged += (_, _) => RefreshHotkeyStatus();
     }
 
     private void RefreshHotkeyStatus()
@@ -34,13 +36,19 @@ public sealed partial class MainPage : Page
         }
 
         var settings = _mainWindow.HotkeySettings;
-        var hotkeyStatus = _mainWindow.HotkeyRegistered
-            ? $"截图键 {settings.PrimaryCapture} 与 {settings.SecondaryCapture} 已启用。"
-            : $"截图键 {settings.PrimaryCapture} / {settings.SecondaryCapture} 注册失败。";
-        var startupStatus = _mainWindow.StartupRegistered
-            ? "开机自启已启用。"
-            : "开机自启注册失败。";
-        HotkeyText.Text = $"{hotkeyStatus} {startupStatus}";
+        var captureStatus = _mainWindow.HotkeyRegistered ? "已启用" : "不可用";
+        var annotationStatus = _mainWindow.AnnotationEntryRegistered ? "已启用" : "不可用";
+        var startupStatus = _mainWindow.StartupRegistered ? "已开启" : "未开启";
+        HotkeyText.Text =
+            $"截图主键 {settings.PrimaryCapture} · 备用 {settings.SecondaryCapture} · {captureStatus}\n"
+            + $"批注 {HotkeyService.AnnotationEntryBinding} · {annotationStatus}　开机自启 · {startupStatus}";
+        HotkeyHintText.Text = (_mainWindow.HotkeyRegistered, _mainWindow.AnnotationEntryRegistered) switch
+        {
+            (true, true) => "批注时按 Tab 暂停或继续，按 Esc 退出。",
+            (false, true) => "截图快捷键当前不可用，可在快捷键管理中更换绑定。",
+            (true, false) => "批注入口当前不可用，请检查系统权限或安全软件是否拦截了键盘钩子。",
+            _ => "截图快捷键与批注入口当前都不可用，请检查系统权限或安全软件是否拦截了键盘钩子。"
+        };
     }
 
     private async void HotkeySettingsButton_Click(object sender, RoutedEventArgs e)
@@ -86,7 +94,7 @@ public sealed partial class MainPage : Page
         var content = new StackPanel { Spacing = 12 };
         content.Children.Add(new TextBlock
         {
-            Text = "支持 Ctrl / Alt / Shift / Win + A-Z、0-9、F1-F24 和常用功能键。Tab 相关组合保留给批注操作。",
+            Text = "支持 Ctrl / Alt / Shift / Win + A-Z、0-9、F1-F24 和常用功能键。Tab 相关组合保留给批注操作；空闲时用 Ctrl+Alt+A 直接进入当前窗口批注，不占用浏览器 Ctrl+Tab。批注时按 Tab 暂停或继续，按 Esc 退出。",
             TextWrapping = TextWrapping.Wrap,
             Opacity = 0.72,
             MaxWidth = 320
